@@ -1,0 +1,22 @@
+{
+  "_meta": {
+    "file": "elza_mini/config/ui.json",
+    "timestamp": "2025-08-16T10:20:00+03:00",
+    "note": "UI konfigurācija ar peles PTT, lielāku logu un fontiem; resursu (theme/strings) ielāde."
+  },
+  "state_machine": { "initial": "idle" },
+  "window": { "width": 1200, "height": 800, "center": true },
+  "font":   { "family": "Segoe UI", "size": 20 },
+  "keys": {
+    "ptt_toggle": "Space",
+    "interrupt": "Escape"
+  },
+  "mouse_ptt": true,
+  "quiet_mode": false,
+  "indicators": {
+    "barge_in_flash_ms": 150
+  },
+  "resources": {
+    "theme_file": "resources/elza-theme.txt"  
+  }
+}

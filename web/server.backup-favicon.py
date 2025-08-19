@@ -1,0 +1,197 @@
+﻿# ## web/server.py | 21:45 - 16. aug. 2025.
+import io, os, subprocess, wave, pathlib, sys
+from fastapi import FastAPI, UploadFile, File, Form
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+import numpy as np
+
+# ļaujam importēt elza_mini moduļus
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+PKG  = ROOT / "elza_mini"
+if str(PKG) not in sys.path:
+    sys.path.insert(0, str(PKG))
+
+from core.env import ensure_env; ensure_env()
+from stt.engine import transcribe
+from core.chat import ask
+
+app = FastAPI(title="Elza-Mini Web API")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+def _ffmpeg_to_wav16k_bytes(data: bytes) -> bytes:
+    """FFmpeg -> 16 kHz mono WAV (stdout). FFmpeg jābūt PATHā."""
+    p = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+         "-ac", "1", "-ar", "16000", "-f", "wav", "pipe:1"],
+        input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True
+    )
+    return p.stdout
+
+def _wav_bytes_to_float(x: bytes) -> np.ndarray:
+    with wave.open(io.BytesIO(x), "rb") as wf:
+        n, ch, sr = wf.getnframes(), wf.getnchannels(), wf.getframerate()
+        raw = wf.readframes(n)
+    arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    if ch > 1: arr = arr.reshape(-1, ch).mean(axis=1)
+    return np.clip(arr, -1.0, 1.0)
+
+@app.post("/api/stt")
+async def api_stt(audio: UploadFile = File(...), lang: str = Form("lv")):
+    data = await audio.read()
+    wav16 = _ffmpeg_to_wav16k_bytes(data)
+    x = _wav_bytes_to_float(wav16)
+    out = transcribe(x, language=lang)  # izmanto TAVU STT dzini
+    return JSONResponse(out)
+
+@app.post("/api/ask")
+async def api_ask(prompt: str = Form(...)):
+    reply = ask(prompt)
+    return {"reply": reply}
+
+@app.post("/api/tts")
+async def api_tts(
+    text: str = Form(...),
+    rate: str = Form("-5%"),
+    pitch: str = Form("+2Hz"),
+    volume: str = Form("+0%")
+):
+    # Pilnībā async – BEZ asyncio.run
+    import io, html
+    import edge_tts
+
+    # Ja gribēsi SSML, vari šeit ievietot <prosody> utt.; pagaidām aizsargājam HTML
+    safe_text = html.escape(text)
+
+    com = edge_tts.Communicate(
+        text=safe_text,
+        voice="lv-LV-EveritaNeural",
+        rate=rate,
+        pitch=pitch,
+        volume=volume
+    )
+
+    mp3 = bytearray()
+    async for ch in com.stream():
+        if ch["type"] == "audio":
+            mp3.extend(ch["data"])
+
+    # Īss diag. žurnāls – redzēsi servera konsolē MP3 izmēru baitos
+    try:
+        print(f"[TTS] mp3_bytes={len(mp3)}")
+    except Exception:
+        pass
+
+    return StreamingResponse(io.BytesIO(bytes(mp3)), media_type="audio/mpeg")
+@app.post("/api/ask_smart")
+async def api_ask_smart(prompt: str = Form(...), temperature: float = Form(0.3)):
+    lv_q = (prompt or "").strip()
+    if not lv_q:
+        return {"reply": ""}
+
+    # 1) LV cleanup (pieturzīmju/atklausīšanās kļūdu labošana)
+    lv_clean = _chat([
+        {"role":"system","content":"Tu esi precīzs latviešu valodas pārrakstītājs."},
+        {"role":"user","content":"Pārraksti skaidri un gramatiski pareizi; labo tikai dzirdes kļūdas un pieturzīmes. Izvadi tikai tekstu.\n\n"+lv_q}
+    ], temperature=0)
+
+    # 2) LV→EN
+    en_q = _chat([
+        {"role":"system","content":"Translate Latvian to clear, natural English. Output English only."},
+        {"role":"user","content": lv_clean}
+    ], temperature=0)
+
+    # 3) Atbilde EN (zemāka temperatūra = lietišķāk)
+    en_a = _chat([
+        {"role":"system","content":"Friendly, practical, concise answers. Avoid meta-clichés."},
+        {"role":"user","content": en_q}
+    ], temperature=temperature)
+
+    # 4) EN→LV
+    lv_a = _chat([
+        {"role":"system","content":"Tulko uz latviešu valodu skaidri un gramatiski pareizi. Izvadi tikai latviski."},
+        {"role":"user","content": en_a}
+    ], temperature=0)
+
+    lv_a = _sanitize_ai(lv_a, "lv")
+    return {"reply": lv_a, "cleaned": lv_clean}
+
+# ## addon: static+root | 13:55 - 17. aug. 2025.
+from pathlib import Path
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+
+# Uzmontē statiku /static (ja jau uzmontēts – ignorējam)
+try:
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+except Exception:
+    pass
+
+# Saknes lapa: atdod index.html no web/static
+@app.get("/", response_class=HTMLResponse)
+async def ui_index():
+    index_path = STATIC_DIR / "index.html"
+    return HTMLResponse(index_path.read_text(encoding="utf-8"), status_code=200)
+
+# ## addon: ask_smart_helpers | 17:05 - 17. aug. 2025.
+# Idempotenti: ja _chat jau ir, šo bloku izlaižam.
+try:
+    _chat  # noqa
+except NameError:
+    import os, re
+    try:
+        import openai  # vecais SDK
+    except Exception:
+        openai = None
+
+    def _model_name():
+        return os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+
+    def _chat(messages, temperature=0.3, model=None):
+        """Mēģina jaunā OpenAI SDK ceļu; ja nav – krīt uz veco; vēl – atgriež pēdējā lietotāja saturu."""
+        model = model or _model_name()
+        api_key = os.environ.get("OPENAI_API_KEY")
+        # Jaunais SDK (OpenAI client)
+        try:
+            from openai import OpenAI
+            if api_key:
+                client = OpenAI(api_key=api_key, project=os.environ.get("OPENAI_PROJECT"))
+                resp = client.chat.completions.create(model=model, messages=messages, temperature=temperature)
+                return resp.choices[0].message.content.strip()
+        except Exception:
+            pass
+        # Vecais SDK (openai.ChatCompletion)
+        if openai and api_key:
+            try:
+                openai.api_key = api_key
+                r = openai.ChatCompletion.create(model=model, messages=messages, temperature=temperature)
+                return r.choices[0].message["content"].strip()
+            except Exception as e:
+                return f"[API error: {e}]"
+        # Fallback (demo)
+        return messages[-1]["content"]
+
+    _AI_CLICHE_EN = [
+        r"\bAs an AI\b.*?(?=[\.\!\?]|$)",
+        r"\bAs a (large )?language model\b.*?(?=[\.\!\?]|$)",
+        r"\bI (do not|don't) have (real[- ]?time|access to real[- ]?time) data\b.*?(?=[\.\!\?]|$)",
+        r"\bI (cannot|can't) browse (the )?internet\b.*?(?=[\.\!\?]|$)",
+    ]
+    _AI_CLICHE_LV = [
+        r"\bKā mākslīgais intelekts\b.*?(?=[\.\!\?]|$)",
+        r"\b(nevaru|man nav iesp[eē]jas) pārlūkot (internetu|tīmekli)\b.*?(?=[\.\!\?]|$)",
+        r"\bnav pieejami reāllaika dati\b.*?(?=[\.\!\?]|$)",
+    ]
+    def _sanitize_ai(text: str, lang: str):
+        if not text: return text
+        pats = _AI_CLICHE_LV if lang.lower().startswith("lv") else _AI_CLICHE_EN
+        out = text
+        for p in pats: out = re.sub(p, "", out, flags=re.IGNORECASE | re.DOTALL)
+        out = re.sub(r"\s+\n", "\n", out)
+        out = re.sub(r"\n{3,}", "\n\n", out)
+        out = re.sub(r"[ \t]{2,}", " ", out)
+        out = re.sub(r"\s+([,\.!\?:;])", r"\1", out)
+        return out.strip()

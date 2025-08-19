@@ -1,0 +1,12 @@
+# elza_mini/resources/elza-theme.txt | TIMESTAMP: 2025-08-16T10:36:00+03:00
+# Vienkāršs resursu fails (CSS-līdzīgs)
+
+:root {
+  --primary: #0a7;
+  --danger:  #c0392b;
+}
+
+@strings {
+  button-mic: "🎤 Runā";
+  button-stop: "■ Stop";
+}

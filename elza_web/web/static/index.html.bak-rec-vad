@@ -1,0 +1,677 @@
+﻿<!-- ## web/static/index.html | 08:45 - 18. aug. 2025 (vClean-1) -->
+<!doctype html>
+<meta charset="utf-8" />
+<link rel="icon" href="/favicon.ico" />
+<title>Elza-Mini Web</title>
+<style>
+  body { font: 16px system-ui, Segoe UI, Arial; max-width: 1000px; margin: 24px auto; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  #log { white-space: pre-wrap; border:1px solid #ccc; padding:8px; min-height:260px; }
+  button, input, label, select { font-size:18px; }
+  #meter { width:220px; height:10px; background:#eee; border-radius:10px; overflow:hidden; display:inline-block; vertical-align:middle }
+  #bar { height:100%; width:0%; background:#0a7a6a; transition: width 50ms linear; }
+  .note { color:#666; font-size:13px; }
+  .badge { font-size:12px; color:#fff; padding:2px 8px; border-radius:10px; }
+  .badge.active { background:#0a7a6a; } .badge.inactive { background:#777; }
+
+  #dropWrap { display:flex; gap:12px; align-items:flex-start; flex-wrap:wrap; margin:10px 0; }
+  #dropArea {
+    border: 2px dashed #0a7a6a; border-radius:10px;
+    padding:16px; text-align:center; background:#f7fffd; min-width:280px;
+  }
+  #dropArea.highlight { background:#e6fff8; border-color:#06806d; }
+  #dropArea small { display:block; color:#555; }
+
+  #testRow { margin:6px 0; }
+  #testList { min-width:260px; }
+</style>
+
+<h1>Elza-Mini Web <span id="focusBadge" class="badge inactive">Fokuss: neaktīvs</span></h1>
+
+<div class="row">
+  <button id="btnMic">🎤 Runā</button>
+  <button id="btnStop" disabled>✅ Beigt</button>
+  <button id="btnAsk">Sūtīt tekstu</button>
+  <button id="btnExport">💾 Eksportēt sarunu</button> <button id="btnDocs" type="button">📘 Docs</button>
+  <button id="btnNewConv" type="button">🧠 Jauna saruna</button>
+  <input id="text" placeholder="Ieraksti vai runā..." size="50">
+</div>
+
+<div class="row" style="margin-top:6px">
+  <label><input type="checkbox" id="autoOn" checked> Auto-beigas</label>
+  <span>RMS slieksnis:</span>
+  <input type="range" id="thr" min="0.005" max="0.05" step="0.001" value="0.015">
+  <span id="thrVal">0.015</span>
+  <span> Klusums (ms):</span>
+  <input type="range" id="sil" min="200" max="1200" step="50" value="600">
+  <span id="silVal">600</span>
+  <span id="meter"><span id="bar"></span></span>
+  <span class="note">RMS</span>
+</div>
+
+<!-- Drop + choose + “atskaņo tad atbildi” -->
+<div id="dropWrap">
+  <div id="dropArea">
+    <strong>Nomest MP3/WAV/WebM šeit</strong>
+    <small>Vai <button id="btnPick" type="button">📁 izvēlēties failu</button></small>
+    <input id="filePick" type="file" accept="audio/*,.wav,.mp3,.m4a,.webm" hidden>
+  </div>
+  <div>
+    <button id="btnPlayInput" type="button" disabled>▶️ Atskaņot ierakstu (tad Elza atbildēs)</button>
+    <div class="note">Padoms: ja paralēli runā pats, lieto austiņas.</div>
+  </div>
+</div>
+
+<!-- Test faili + simulācija -->
+<div id="testRow" class="row">
+  <label for="testList">Testa faili:</label>
+  <select id="testList"><option value="">— nav —</option></select>
+  <button id="btnSaveTest" type="button" disabled>💾 Saglabāt testu sarakstā</button>
+  <button id="btnSimulate" type="button" disabled>▶️ Simulēt mikrofona ievadi</button>
+  <button id="btnStopSim" type="button" disabled>⏹️ Stop simulāciju</button>
+  <label class="note"><input type="checkbox" id="monitorSim"> Dzirdami atskaņot simulāciju</label>
+  <label class="note"><input type="checkbox" id="bargeSim" checked> Apturēt Elzu, kad sāk runa (barge-in)</label>
+</div>
+
+<div id="log" style="margin-top:10px"></div>
+
+<audio id="inputPlayer"></audio>
+<audio id="player" controls></audio>
+<button id="btnPlayTTS" type="button" style="display:none">▶️ Atskaņot Elzas balsi</button>
+
+<script>
+/* ====== bāze ====== */
+console.log("INIT vClean-1");
+let media=null, rec=null, chunks=[], ac=null, src=null, analyser=null, timer=null;
+let lastURL=null, inputURL=null, lastInputFile=null, listenAfterPlay=false, processing=false;
+let simAC=null, simSrc=null, simAnalyser=null, simDest=null, simRec=null, simChunks=[], simTimer=null;
+
+const testFiles=[]; // {id,name,file}
+const PREFS_KEY="elzaweb_prefs_v1";
+const logEl   = document.querySelector("#log");
+const player  = document.querySelector("#player");
+const inputPlayer = document.querySelector("#inputPlayer");
+const textEl  = document.querySelector("#text");
+const btnMic  = document.querySelector("#btnMic");
+const btnStop = document.querySelector("#btnStop");
+const btnAsk  = document.querySelector("#btnAsk");
+const btnExport = document.querySelector("#btnExport");
+const btnDocs = document.querySelector("#btnDocs");
+const autoOn  = document.querySelector("#autoOn");
+const thr = document.querySelector("#thr"), thrVal = document.querySelector("#thrVal");
+const sil = document.querySelector("#sil"), silVal = document.querySelector("#silVal");
+const bar = document.querySelector("#bar");
+const focusBadge = document.querySelector("#focusBadge");
+const dropArea = document.querySelector("#dropArea");
+const btnPick = document.querySelector("#btnPick");
+const filePick = document.querySelector("#filePick");
+const btnPlayInput = document.querySelector("#btnPlayInput");
+const btnPlayTTS = document.querySelector("#btnPlayTTS");
+const testList = document.querySelector("#testList");
+const btnSaveTest = document.querySelector("#btnSaveTest");
+const btnSimulate = document.querySelector("#btnSimulate");
+const btnStopSim  = document.querySelector("#btnStopSim");
+const monitorSim  = document.querySelector("#monitorSim");
+const bargeSim    = document.querySelector("#bargeSim");
+
+const log = t => { logEl.textContent += t + "\n"; logEl.scrollTop = logEl.scrollHeight; 
+const MIN_UTT_MS = 1500;   // minimālais izteikuma ilgums pirms EOS
+const TAIL_MS    = 400;    // "aste" pēc klusuma, lai neapgrieztu pēdējo skaņu
+};
+
+function setFocusBadge(active){
+  focusBadge.textContent = "Fokuss: " + (active ? "aktīvs" : "neaktīvs");
+  focusBadge.classList.toggle("active", active);
+  focusBadge.classList.toggle("inactive", !active);
+  document.title = "Elza-Mini Web " + (active ? " [aktīvs]" : " [neaktīvs]");
+}
+window.addEventListener("focus", ()=>setFocusBadge(true));
+window.addEventListener("blur",  ()=>setFocusBadge(false));
+document.addEventListener("visibilitychange", ()=>setFocusBadge(!document.hidden));
+setFocusBadge(!document.hidden);
+
+/* prefs */
+function savePrefs(){
+  try{
+    localStorage.setItem(PREFS_KEY, JSON.stringify({
+      autoOn: !!autoOn.checked, thr: Number(thr.value), sil: Number(sil.value)
+    }));
+  }catch{}
+}
+function loadPrefs(){
+  try{
+    const raw = localStorage.getItem(PREFS_KEY); if(!raw) return;
+    const p = JSON.parse(raw);
+    if(typeof p.autoOn==="boolean") autoOn.checked=p.autoOn;
+    if(typeof p.thr==="number") thr.value=p.thr;
+    if(typeof p.sil==="number") sil.value=p.sil;
+  }catch{}
+  thrVal.textContent = Number(thr.value).toFixed(3);
+  silVal.textContent = sil.value;
+}
+loadPrefs();
+autoOn.addEventListener("change", savePrefs);
+thr.addEventListener("input", ()=>{ thrVal.textContent=Number(thr.value).toFixed(3); savePrefs(); });
+sil.addEventListener("input", ()=>{ silVal.textContent=sil.value; savePrefs(); });
+
+function saveTextFile(name, text){
+  const blob=new Blob([text],{type:"text/plain;charset=utf-8"});
+  const url=URL.createObjectURL(blob); const a=document.createElement("a");
+  a.href=url; a.download=name; document.body.appendChild(a); a.click();
+  a.remove(); URL.revokeObjectURL(url);
+}
+
+/* ====== reset ====== */
+function resetSession(clearLog=true){
+  try{ if(timer){ clearInterval(timer); timer=null; } }catch{}
+  try{ if(rec && rec.state!=="inactive"){ rec.onstop=null; rec.stop(); } }catch{}
+  try{ if(media){ media.getTracks().forEach(t=>t.stop()); } }catch{}
+  try{ if(analyser){ analyser.disconnect(); analyser=null; } }catch{}
+  try{ if(src){ src.disconnect(); src=null; } }catch{}
+  try{ if(ac){ ac.close(); ac=null; } }catch{}
+  chunks=[]; if(clearLog) logEl.textContent=""; textEl.value="";
+  try{ player.pause(); }catch{}
+  if(lastURL){ URL.revokeObjectURL(lastURL); lastURL=null; }
+  player.removeAttribute("src"); player.load();
+  btnStop.disabled=true; btnMic.disabled=false;
+}
+
+/* ====== MIC ====== */
+async function startRec(){
+  resetSession(true);
+  chunks=[];
+  media=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm" : "audio/mp4";
+  rec=new MediaRecorder(media,{mimeType:mime});
+  rec.ondataavailable=e=>{ if(e.data.size>0) chunks.push(e.data); };
+  rec.onstop=onMicStopped; rec.start(100);
+
+  ac=new (window.AudioContext||window.webkitAudioContext)();
+  src=ac.createMediaStreamSource(media);
+  analyser=ac.createAnalyser(); analyser.fftSize=1024; src.connect(analyser);
+  let voiceMs=0, silenceMs=0, started=false, elapsedMs=0;
+  const buf=new Float32Array(analyser.fftSize);
+  timer=setInterval(()=>{
+    elapsedMs += 50;
+    analyser.getFloatTimeDomainData(buf);
+    let sum=0; for(let i=0;i<buf.length;i++){ const v=buf[i]; sum+=v*v; }
+    const rms=Math.sqrt(sum/buf.length)||0;
+    if(bar) bar.style.width=Math.min(100,rms*4000)+"%";
+    const thrNum=Number(thr.value), silNeed=Number(sil.value);
+    if(rms>=thrNum){ voiceMs+=50; silenceMs=0; } else if(voiceMs>=150){ silenceMs+=50; }
+    if(!started && voiceMs>=150){ started=true; log("[Diag] MIC: sākusies runa."); }
+    if(started && bargeSim.checked){
+      const playing=!player.paused && player.currentTime>0 && !player.ended;
+      if(playing && voiceMs>=150){ stopTTS(); log("[UI] Barge-in: apturēju Elzu (mikrofons)."); }
+    }
+    if (autoOn.checked && voiceMs >= 250 && silenceMs >= silNeed && elapsedMs >= MIN_UTT_MS) {
+      // nelielu "asti" – pārtraucam ar nobīdi
+      setTimeout(()=>stopRec(), TAIL_MS);
+    }
+  },50);
+
+  btnMic.disabled=true; btnStop.disabled=false; log("[UI] Klausos… runā!");
+}
+function stopRec(){
+  if(timer){ clearInterval(timer); timer=null; }
+  if(analyser){ try{analyser.disconnect();}catch{} analyser=null; }
+  if(src){ try{src.disconnect();}catch{} src=null; }
+  if(ac){ try{ac.close();}catch{} ac=null; }
+  if(rec && rec.state!=="inactive"){ rec.stop(); }
+  if(media){ media.getTracks().forEach(t=>t.stop()); }
+  btnMic.disabled=false; btnStop.disabled=true;
+  log("[UI] Klausīšanos beidzu. Transkribēju…");
+}
+async function onMicStopped(){ await processBlob(new Blob(chunks,{type:rec.mimeType})); }
+
+/* ====== Drop/Choose ====== */
+function handlePickedFile(file){
+  try{
+    lastInputFile=file;
+    resetSession(true);
+    setInputFileForPlayback(file);
+    addTestFile(file);
+    btnSaveTest.disabled=false;
+    log(`[UI] Failu ielādēju: ${file.name} (${Math.round(file.size/1024)} KB)`);
+  }catch(e){ log("[Kļūda] "+e); }
+}
+function setInputFileForPlayback(file){
+  try{
+    if(inputURL){ URL.revokeObjectURL(inputURL); inputURL=null; }
+    inputURL=URL.createObjectURL(file);
+    inputPlayer.src=inputURL;
+    btnPlayInput.disabled=false;
+  }catch{}
+}
+function addTestFile(file){
+  const id="t"+Date.now().toString(36)+Math.random().toString(16).slice(2,6);
+  testFiles.push({id,name:file.name,file});
+  const opt=document.createElement("option");
+  opt.value=id; opt.textContent=file.name; testList.appendChild(opt); testList.value=id;
+  btnSimulate.disabled=false;
+}
+document.addEventListener("dragover",(e)=>{
+  const inside = dropArea && dropArea.contains(e.target);
+  if(!inside){ e.preventDefault(); e.stopPropagation(); }
+});
+document.addEventListener("drop",(e)=>{
+  const inside = dropArea && dropArea.contains(e.target);
+  if(!inside){ e.preventDefault(); e.stopPropagation(); }
+});
+if(dropArea){
+  dropArea.addEventListener("dragenter",e=>{ e.preventDefault(); e.stopPropagation(); dropArea.classList.add("highlight"); });
+  dropArea.addEventListener("dragover", e=>{ e.preventDefault(); e.stopPropagation(); if(e.dataTransfer) e.dataTransfer.dropEffect="copy"; });
+  dropArea.addEventListener("dragleave",e=>{ e.preventDefault(); e.stopPropagation(); dropArea.classList.remove("highlight"); });
+  dropArea.addEventListener("drop",     e=>{
+    e.preventDefault(); e.stopPropagation(); dropArea.classList.remove("highlight");
+    const files=(e.dataTransfer && e.dataTransfer.files)||[];
+    if(files.length>0) handlePickedFile(files[0]);
+  });
+}
+btnPick.addEventListener("click",(e)=>{ e.preventDefault(); e.stopPropagation(); filePick.click(); });
+filePick.addEventListener("change",()=>{
+  const f=(filePick.files&&filePick.files[0])||null;
+  if(!f){ log("[UI] Faila izvēle atcelta."); return; }
+  handlePickedFile(f); try{ filePick.value=""; }catch{}
+});
+
+/* ====== Atskaņot → tad atbildēt ====== */
+btnPlayInput.addEventListener("click", async ()=>{
+  if(btnPlayInput.disabled || !lastInputFile) return;
+  resetSession(true); listenAfterPlay=true;
+  log("[UI] Noklausos ierakstu līdz beigām, pēc tam transkribēšu un atbildēšu.");
+  try{ await inputPlayer.play(); }catch{}
+});
+inputPlayer.addEventListener("ended", async ()=>{
+  if(listenAfterPlay && lastInputFile && !processing){
+    listenAfterPlay=false; processing=true;
+    log("[UI] Noklausījos. Transkribēju…");
+    await processBlob(new Blob([await lastInputFile.arrayBuffer()],{type:lastInputFile.type||"audio/webm"}));
+    processing=false;
+  }
+});
+
+/* ====== Simulācija (VAD + barge-in) ====== */
+async function startSimulation(){
+  const id=testList.value;
+  const item=testFiles.find(x=>x.id===id);
+  if(!item){ log("[UI] Nav izvēlēts testa fails."); return; }
+  resetSession(true);
+  simAC=new (window.AudioContext||window.webkitAudioContext)();
+  simDest=simAC.createMediaStreamDestination();
+  simAnalyser=simAC.createAnalyser(); simAnalyser.fftSize=1024;
+
+  const arrayBuf=await item.file.arrayBuffer();
+  const audioBuf=await simAC.decodeAudioData(arrayBuf);
+  simSrc=simAC.createBufferSource(); simSrc.buffer=audioBuf;
+
+  simSrc.connect(simAnalyser); simAnalyser.connect(simDest);
+  if(monitorSim.checked) simAnalyser.connect(simAC.destination);
+
+  const mime=MediaRecorder.isTypeSupported("audio/webm;codecs=opus")?"audio/webm":"audio/mp4";
+  simRec=new MediaRecorder(simDest.stream,{mimeType:mime});
+  simChunks=[]; simRec.ondataavailable=e=>{ if(e.data.size>0) simChunks.push(e.data); };
+  simRec.onstop=onSimStopped; simRec.start(100);
+
+  let voiceMs=0, silenceMs=0, started=false, barged=false, elapsedMs=0;
+  const buf=new Float32Array(simAnalyser.fftSize);
+  simTimer=setInterval(()=>{
+    elapsedMs += 50;
+    simAnalyser.getFloatTimeDomainData(buf);
+    let sum=0; for(let i=0;i<buf.length;i++){ const v=buf[i]; sum+=v*v; }
+    const rms=Math.sqrt(sum/buf.length)||0;
+    if(bar) bar.style.width=Math.min(100,rms*4000)+"%";
+    const thrNum=Number(thr.value), silNeed=Number(sil.value);
+    if(rms>=thrNum){ voiceMs+=50; silenceMs=0; } else if(voiceMs>=150){ silenceMs+=50; }
+    if(!started && voiceMs>=150){ started=true; log("[Diag] SIM: sākusies runa."); }
+    if(!barged && started && bargeSim.checked){
+      const playing=!player.paused && player.currentTime>0 && !player.ended;
+      if(playing && voiceMs>=150){ stopTTS(); barged=true; log("[UI] Barge-in: apturēju Elzu (simulācija)."); }
+    }
+    if (autoOn.checked && started && silenceMs >= silNeed && elapsedMs >= MIN_UTT_MS) {
+      log("[UI] SIM: klusums — beidzu klausīties un transkribēju…");
+      setTimeout(()=>stopSimulation(), TAIL_MS);
+    }
+  },50);
+
+  simSrc.onended=()=>{ if(simTimer){ log("[UI] SIM: fails beidzies — transkribēju…"); stopSimulation(); } };
+  simSrc.start();
+  btnSimulate.disabled=true; btnStopSim.disabled=false; btnMic.disabled=true;
+  log(`[UI] Simulēju mikrofona ievadi ar: ${item.name}`);
+}
+function stopSimulation(){
+  if(simTimer){ clearInterval(simTimer); simTimer=null; }
+  try{ if(simSrc){ simSrc.stop(0); } }catch{}
+  try{ if(simRec && simRec.state!=="inactive"){ simRec.stop(); } }catch{}
+  try{ if(simAnalyser){ simAnalyser.disconnect(); simAnalyser=null; } }catch{}
+  try{ if(simDest){ simDest.disconnect(); simDest=null; } }catch{}
+  try{ if(simAC){ simAC.close(); simAC=null; } }catch{}
+  btnSimulate.disabled=false; btnStopSim.disabled=true; btnMic.disabled=false;
+}
+async function onSimStopped(){ await processBlob(new Blob(simChunks,{type:simRec.mimeType})); }
+
+/* ====== STT → ASK → TTS ====== */
+async function fetchJSON(url, options={}){
+  const r=await fetch(url,options);
+  const ct=r.headers.get("content-type")||"";
+  if(!r.ok){ const body=await r.text(); log(`[HTTP] ${r.status} ${url} — ${body.slice(0,200)}`); throw new Error("HTTP "+r.status); }
+  if(!ct.includes("application/json")){ const body=await r.text(); log(`[HTTP] ${r.status} ${url} (non-JSON) — ${body.slice(0,200)}`); throw new Error("Non-JSON"); }
+  return r.json();
+}
+async function processBlob(blob){
+  try{
+    const fd=new FormData(); fd.append("audio",blob,"clip.webm");
+    const stt = await fetchJSON("/api/stt",{method:"POST",body:fd});
+    const textClean=(stt.text||"").trim();
+    log("[Tu] "+textClean); textEl.value=textClean;
+    if(!textClean || textClean.length<2){ log("[UI] Nekas netika ierunāts."); return; }
+    const ask=await fetchJSON("/api/ask_smart",{method:"POST",body:new URLSearchParams({prompt:textClean})});
+    log("[Elza] "+ask.reply);
+    const tts=await fetch("/api/tts",{method:"POST",body:new URLSearchParams({text:ask.reply})});
+    if(!tts.ok){ const body=await tts.text(); log(`[HTTP] ${tts.status} /api/tts — ${body.slice(0,200)}`); return; }
+    const buf=await tts.arrayBuffer(); log("[Diag] TTS bytes: "+buf.byteLength);
+    if(lastURL){ URL.revokeObjectURL(lastURL); lastURL=null; }
+    lastURL=URL.createObjectURL(new Blob([buf],{type:"audio/mpeg"}));
+    await playTTSUrl(lastURL);
+  }catch(e){ log("[Kļūda] "+e); }
+}
+
+/* ====== TTS atskaņošana + stop ====== */
+async function playTTSUrl(url){
+  player.src=url;
+  try{ await player.play(); btnPlayTTS.style.display="none"; log("[UI] TTS atskaņojas."); }
+  catch(e){ log("[UI] Autoplay bloķēts. Nospied '▶️ Atskaņot Elzas balsi'.");
+    btnPlayTTS.style.display="inline-block"; btnPlayTTS.onclick=()=>{ player.play().catch(err=>log("[Kļūda] "+err)); };
+  }
+}
+function stopTTS(){ try{ player.pause(); player.currentTime=0; }catch{} btnPlayTTS.style.display="none"; }
+
+/* ====== /api/tests saraksts + /api/upload_test ====== */
+async function loadServerTests(){
+  try{
+    const data=await fetchJSON("/api/tests");
+    const sel=testList; sel.innerHTML='<option value="">— nav —</option>';
+    for(const name of (data.files||[])){
+      const opt=document.createElement("option");
+      opt.value="/tests/"+encodeURIComponent(name);
+      opt.textContent=name; sel.appendChild(opt);
+    }
+    sel.addEventListener("change", async ()=>{
+      const url=sel.value; if(!url) return;
+      try{
+        const r=await fetch(url); if(!r.ok){ log("[HTTP] "+r.status+" "+url); return; }
+        const b=await r.blob(); const name=decodeURIComponent(url.split("/").pop());
+        const file=new File([b],name,{type:b.type||"audio/webm"});
+        handlePickedFile(file);
+      }catch(e){ log("[Kļūda] "+e); }
+    });
+  }catch(e){ log("[Kļūda] Neizdevās ielādēt /api/tests: "+e); }
+}
+btnSaveTest.addEventListener("click", async ()=>{
+  if(!lastInputFile) return;
+  try{
+    const fd=new FormData(); fd.append("file",lastInputFile,lastInputFile.name);
+    const r=await fetch("/api/upload_test",{method:"POST",body:fd});
+    const ct=r.headers.get("content-type")||""; const body=ct.includes("application/json")?await r.json():{error:await r.text()};
+    if(!r.ok || body.error){ log("[Kļūda] "+(body.error||r.status)); return; }
+    log("[UI] Saglabāju testu: "+body.file);
+    await loadServerTests();
+    const url="/tests/"+encodeURIComponent(body.file);
+    for(const o of testList.options){ if(o.value===url){ testList.value=url; break; } }
+  }catch(e){ log("[Kļūda] "+e); }
+});
+
+/* ====== Ask poga, Eksports, Saīsnes ====== */
+btnAsk.addEventListener("click", async ()=>{
+  const q=textEl.value.trim(); if(!q) return;
+  log("[Tu] "+q);
+  const ask=await fetchJSON("/api/ask_smart",{method:"POST",body:new URLSearchParams({prompt:q})});
+  log("[Elza] "+ask.reply);
+  const tts=await fetch("/api/tts",{method:"POST",body:new URLSearchParams({text:ask.reply})});
+  if(!tts.ok){ const body=await tts.text(); log(`[HTTP] ${tts.status} /api/tts — ${body.slice(0,200)}`); return; }
+  const buf=await tts.arrayBuffer(); if(lastURL){ URL.revokeObjectURL(lastURL); lastURL=null; }
+  lastURL=URL.createObjectURL(new Blob([buf],{type:"audio/mpeg"})); await playTTSUrl(lastURL);
+});
+btnExport.addEventListener("click", ()=>{
+  const ts=new Date().toISOString().replace(/[:]/g,"-");
+  saveTextFile(`elza-session-${ts}.txt`, logEl.textContent||"");
+});
+btnMic.addEventListener("click", startRec);
+btnStop.addEventListener("click", stopRec);
+btnSimulate.addEventListener("click", startSimulation);
+btnStopSim.addEventListener("click", stopSimulation);
+btnDocs?.addEventListener("click", ()=>{ window.open("/docs","_blank"); });
+
+window.addEventListener("keydown",(e)=>{
+  const tag=(e.target&&e.target.tagName)||"";
+  if(tag==="INPUT"||tag==="TEXTAREA"||e.metaKey||e.altKey) return;
+  if(e.code==="Space"){ e.preventDefault(); btnMic?.click(); }
+  if(e.code==="Escape"){ e.preventDefault(); btnStop?.click(); }
+  if(e.ctrlKey && e.key.toLowerCase()==="x"){ e.preventDefault(); logEl.textContent=""; }
+  if(e.ctrlKey && e.key.toLowerCase()==="k"){ e.preventDefault(); logEl.textContent=""; }
+  if(e.ctrlKey && e.key.toLowerCase()==="s"){ e.preventDefault(); btnExport.click(); }
+});
+
+/* start */
+window.addEventListener("load", loadServerTests);
+</script>
+
+
+<!-- ## addon: top-buttons-dynamic | 2025-08-18 -->
+<script>
+(()=> {
+  const exportBtn = document.getElementById("btnExport");
+  let hostRow = exportBtn ? exportBtn.parentElement : document.querySelector(".row");
+  if (!hostRow) hostRow = document.body;
+
+  function mk(id, label, title, onclick){
+    const b = document.createElement("button");
+    b.id = id; b.type = "button"; b.textContent = label; b.title = title;
+    b.style.marginLeft = "6px"; b.style.fontSize = "18px";
+    b.addEventListener("click", onclick);
+    return b;
+  }
+
+  // 📘 Docs
+  if (!document.getElementById("btnDocs")) {
+    hostRow.appendChild(mk("btnDocs","📘 Docs","Atver API dokumentāciju (/docs)", ()=>window.open("/docs","_blank")));
+  }
+  // 📂 Sesijas
+  if (!document.getElementById("btnSessions")) {
+    hostRow.appendChild(mk("btnSessions","📂 Sesijas","Parāda saglabāto sesiju sarakstu (/api/sessions)", ()=>window.open("/api/sessions","_blank")));
+  }
+  // 🆕 Jaunumi
+  if (!document.getElementById("btnChangelog")) {
+    hostRow.appendChild(mk("btnChangelog","🆕 Jaunumi","Jaunākie jauninājumi (CHANGELOG)", ()=>window.open("/changelog","_blank")));
+  }
+})();
+</script>
+<!-- ## addon: changelog-inline-capture | 2025-08-18 -->
+<script>
+(function(){
+  // universāls “ķērājs”: ķer pirms citiem handleriem (capture=true)
+  document.addEventListener("click", function(ev){
+    const t = ev.target;
+    if (!t || t.id !== "btnChangelog") return;
+    ev.preventDefault(); ev.stopPropagation();
+    // ar Shift/Ctrl ļaujam atvērt jaunā cilnē
+    if (ev.shiftKey || ev.ctrlKey) { window.open("/changelog","_blank"); return; }
+    // Inline renderis
+    (async function show(){
+      try{
+        // helperis: vienkārša MD -> teksts
+        const mdToPlain = (md)=>{
+          let s = (md||"").replace(/\r\n/g,"\n");
+          s = s.replace(/^###\s+/gm, "— ");
+          s = s.replace(/^##\s+/gm,  "• ");
+          s = s.replace(/^#\s+/gm,   "");
+          s = s.replace(/^\s*-\s+/gm, "• ");
+          s = s.replace(/\*\*(.+?)\*\*/g, "$1");
+          s = s.replace(/`{1,3}([^`]+)`{1,3}/g, "$1");
+          s = s.replace(/\n{3,}/g,"\n\n");
+          return s.trim();
+        };
+        const r  = await fetch("/api/changelog");
+        const ct = r.headers.get("content-type")||"";
+        let txt  = ct.includes("application/json") ? (await r.json()).markdown : await r.text();
+        const pretty = mdToPlain(txt);
+        const lines  = pretty.split(/\n/);
+        (window.log||console.log)("[Elza] Jaunākie jauninājumi:");
+        for (const ln of lines) (window.log||console.log)("  " + ln);
+      }catch(e){
+        (window.log||console.error)("[Kļūda] Jaunumi: " + e);
+      }
+    })();
+  }, true);
+})();
+</script>
+<!-- ## addon: changelog-inline-strong | 2025-08-18 -->
+<script>
+(function(){
+  function mdToText(md){
+    try{
+      let t=(md||"").replace(/\r\n/g,"\n");
+      t=t.replace(/^###\s+/gm,"— ");
+      t=t.replace(/^##\s+/gm,"• ");
+      t=t.replace(/^#\s+/gm,"");
+      t=t.replace(/^\s*-\s+/gm,"• ");
+      t=t.replace(/\*\*(.+?)\*\*/g,"$1");
+      t=t.replace(/`{1,3}([^`]+)`{1,3}/g,"$1");
+      t=t.replace(/\n{3,}/g,"\n\n");
+      return t.trim();
+    }catch(e){ return md||""; }
+  }
+  async function fetchChangelog(){
+    try{
+      const r=await fetch("/api/changelog");
+      if(r.ok){
+        const ct=r.headers.get("content-type")||"";
+        if(ct.includes("application/json")){
+          const j=await r.json();
+          if(j && j.ok) return j.markdown||"";
+        }else{ return await r.text(); }
+      }
+    }catch(e){}
+    try{
+      const r2=await fetch("/changelog");
+      if(r2.ok) return await r2.text();
+    }catch(e){}
+    return "# Changelog nav atrodams.";
+  }
+  function writeToLog(text){
+    if(typeof window.log==="function"){
+      window.log("[Elza] Jaunākie jauninājumi:");
+      for(const ln of text.split(/\n/)){ window.log("  "+ln); }
+      return;
+    }
+    const ta=document.getElementById("log");
+    const out = "[Elza] Jaunākie jauninājumi:\n" +
+                text.split(/\n/).map(l=>"  "+l).join("\n") + "\n";
+    if(ta){ ta.value=(ta.value||"")+out; ta.scrollTop=ta.scrollHeight; }
+    else{ console.log(out); }
+  }
+  function ensureBtn(){
+    let b=document.getElementById("btnChangelog");
+    if(!b){
+      const anchor=document.getElementById("btnExport")||document.body;
+      b=document.createElement("button");
+      b.id="btnChangelog"; b.type="button"; b.textContent="🆕 Jaunumi";
+      b.style.marginLeft="6px"; b.style.fontSize="18px";
+      anchor.parentElement?.appendChild(b);
+    }else{
+      const clone=b.cloneNode(true);     // noņem visus vecos listenerus
+      b.parentElement.replaceChild(clone,b);
+      b=clone;
+    }
+    b.title="Parādīt jaunākās izmaiņas Elzas logā (Shift/Ctrl – atvērt /changelog)";
+    b.addEventListener("click", async (ev)=>{
+      ev.preventDefault(); ev.stopPropagation();
+      if(ev.shiftKey||ev.ctrlKey){ window.open("/changelog","_blank"); return; }
+      const md = await fetchChangelog();
+      writeToLog(mdToText(md));
+    }, {capture:true});
+  }
+  if(document.readyState==="loading"){
+    document.addEventListener("DOMContentLoaded", ensureBtn);
+  }else{
+    ensureBtn();
+  }
+})();
+</script>
+<!-- ## end addon -->
+<!-- ## addon: changelog-inline-strong | 2025-08-18 -->
+<script>
+(function(){
+  function mdToText(md){
+    try{
+      let t=(md||"").replace(/\r\n/g,"\n");
+      t=t.replace(/^###\s+/gm,"— ");
+      t=t.replace(/^##\s+/gm,"• ");
+      t=t.replace(/^#\s+/gm,"");
+      t=t.replace(/^\s*-\s+/gm,"• ");
+      t=t.replace(/\*\*(.+?)\*\*/g,"$1");
+      t=t.replace(/`{1,3}([^`]+)`{1,3}/g,"$1");
+      t=t.replace(/\n{3,}/g,"\n\n");
+      return t.trim();
+    }catch(e){ return md||""; }
+  }
+  async function fetchChangelog(){
+    try{
+      const r=await fetch("/api/changelog");
+      if(r.ok){
+        const ct=r.headers.get("content-type")||"";
+        if(ct.includes("application/json")){
+          const j=await r.json();
+          if(j && j.ok) return j.markdown||"";
+        }else{ return await r.text(); }
+      }
+    }catch(e){}
+    try{
+      const r2=await fetch("/changelog");
+      if(r2.ok) return await r2.text();
+    }catch(e){}
+    return "# Changelog nav atrodams.";
+  }
+  function writeToLog(text){
+    if(typeof window.log==="function"){
+      window.log("[Elza] Jaunākie jauninājumi:");
+      for(const ln of text.split(/\n/)){ window.log("  "+ln); }
+      return;
+    }
+    const ta=document.getElementById("log");
+    const out = "[Elza] Jaunākie jauninājumi:\n" +
+                text.split(/\n/).map(l=>"  "+l).join("\n") + "\n";
+    if(ta){ ta.value=(ta.value||"")+out; ta.scrollTop=ta.scrollHeight; }
+    else{ console.log(out); }
+  }
+  function ensureBtn(){
+    let b=document.getElementById("btnChangelog");
+    if(!b){
+      const anchor=document.getElementById("btnExport")||document.body;
+      b=document.createElement("button");
+      b.id="btnChangelog"; b.type="button"; b.textContent="🆕 Jaunumi";
+      b.style.marginLeft="6px"; b.style.fontSize="18px";
+      anchor.parentElement?.appendChild(b);
+    }else{
+      const clone=b.cloneNode(true);     // noņem visus vecos listenerus
+      b.parentElement.replaceChild(clone,b);
+      b=clone;
+    }
+    b.title="Parādīt jaunākās izmaiņas Elzas logā (Shift/Ctrl – atvērt /changelog)";
+    b.addEventListener("click", async (ev)=>{
+      ev.preventDefault(); ev.stopPropagation();
+      if(ev.shiftKey||ev.ctrlKey){ window.open("/changelog","_blank"); return; }
+      const md = await fetchChangelog();
+      writeToLog(mdToText(md));
+    }, {capture:true});
+  }
+  if(document.readyState==="loading"){
+    document.addEventListener("DOMContentLoaded", ensureBtn);
+  }else{
+    ensureBtn();
+  }
+})();
+</script>
+<!-- ## end addon -->
+
+

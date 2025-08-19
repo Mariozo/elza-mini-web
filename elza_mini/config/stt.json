@@ -1,0 +1,20 @@
+{
+  "_meta": {
+    "file": "elza_mini/config/stt.json",
+    "timestamp": "2025-08-15T18:05:00+03:00",
+    "note": "STT konfigurācija (VAD, klusums, Whisper modelis)."
+  },
+  "device_index": 0,
+  "sample_rate": 16000,
+  "frame_ms": 10,
+  "silence_ms": 350,
+  "vad_mode": 2,
+  "energy_threshold": 350,
+  "max_utterance_ms": 10000,
+  "openai_model": "whisper-1",
+  "language": "lv",
+  "log_level": "INFO",
+  "temp_wav_dir": "logs",
+  "retry": { "retries": 1, "backoff_ms": 200 },
+  "save_debug_wav": false
+}

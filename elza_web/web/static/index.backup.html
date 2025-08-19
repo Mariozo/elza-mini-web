@@ -1,0 +1,157 @@
+﻿<!-- ## web/static/index.html | 23:40 - 16. aug. 2025. -->
+<!doctype html>
+<meta charset="utf-8" />
+<title>Elza-Mini Web</title>
+<style>
+  body { font: 16px system-ui, Segoe UI, Arial; max-width: 920px; margin: 24px auto; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #log { white-space: pre-wrap; border: 1px solid #ccc; padding: 8px; min-height: 260px; }
+  button, input, label { font-size: 18px; }
+  #meter { width: 220px; height: 10px; background:#eee; border-radius: 6px; overflow:hidden; display:inline-block; vertical-align:middle }
+  #bar { height: 100%; width:0%; background:#0a7a6a; transition: width 50ms linear; }
+  .note { color:#666; font-size: 13px; }
+</style>
+
+<h1>Elza-Mini Web</h1>
+
+<div class="row">
+  <button id="btnMic">🎤 Runā</button>
+  <button id="btnStop" disabled>✅ Beigt</button>
+  <button id="btnAsk">Sūtīt tekstu</button>
+  <input id="text" placeholder="Ieraksti vai runā..." size="50">
+</div>
+
+<div class="row" style="margin-top:6px">
+  <label><input type="checkbox" id="autoOn" checked> Auto-beigas</label>
+  <span>RMS slieksnis:</span>
+  <input type="range" id="thr" min="0.005" max="0.05" step="0.001" value="0.015">
+  <span id="thrVal">0.015</span>
+  <span> Klusums (ms):</span>
+  <input type="range" id="sil" min="200" max="1200" step="50" value="600">
+  <span id="silVal">600</span>
+  <span id="meter"><span id="bar"></span></span>
+  <span class="note">RMS</span>
+</div>
+
+<div id="log" style="margin-top:10px"></div>
+<audio id="player" controls></audio>
+
+<script>
+let media, rec, chunks=[], ac, src, analyser, timer=null;
+const log = (t)=>document.querySelector("#log").textContent += t+"\n";
+const btnMic = document.querySelector("#btnMic");
+const btnStop = document.querySelector("#btnStop");
+const text = document.querySelector("#text");
+const player = document.querySelector("#player");
+
+const autoOn = document.querySelector("#autoOn");
+const thr = document.querySelector("#thr");
+const thrVal = document.querySelector("#thrVal");
+const sil = document.querySelector("#sil");
+const silVal = document.querySelector("#silVal");
+const bar = document.querySelector("#bar");
+thr.addEventListener("input", ()=> thrVal.textContent = Number(thr.value).toFixed(3));
+sil.addEventListener("input", ()=> silVal.textContent = sil.value);
+
+async function startRec(){
+  chunks = [];
+  media = await navigator.mediaDevices.getUserMedia({
+    audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true }
+  });
+
+  // MediaRecorder ierakstam
+  const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm" : "audio/mp4";
+  rec = new MediaRecorder(media, { mimeType:mime });
+  rec.ondataavailable = e => { if(e.data.size>0) chunks.push(e.data); };
+  rec.onstop = onStopped;
+  rec.start(100);
+
+  // WebAudio RMS mērītājs (auto-stop)
+  ac = new (window.AudioContext||window.webkitAudioContext)();
+  src = ac.createMediaStreamSource(media);
+  analyser = ac.createAnalyser();
+  analyser.fftSize = 1024;
+  src.connect(analyser);
+
+  let voiceMs = 0, silenceMs = 0;
+  const buf = new Float32Array(analyser.fftSize);
+  timer = setInterval(()=>{
+    analyser.getFloatTimeDomainData(buf);
+    let sum=0; for(let i=0;i<buf.length;i++){ const v=buf[i]; sum += v*v; }
+    const rms = Math.sqrt(sum/buf.length) || 0;
+    // vizuālais indikators
+    bar.style.width = Math.min(100, rms*4000) + "%";
+
+    const thrValNum = Number(thr.value);
+    const silNeed = Number(sil.value);
+    if(rms >= thrValNum){
+      voiceMs += 50; silenceMs = 0;
+    } else {
+      if(voiceMs >= 250) silenceMs += 50;
+    }
+    if(autoOn.checked && voiceMs >= 250 && silenceMs >= silNeed){
+      stopRec(); // auto-beigt
+    }
+  }, 50);
+
+  btnMic.disabled = true; btnStop.disabled = false;
+  log("[UI] Klausos… runā!");
+}
+
+function stopRec(){
+  if(timer){ clearInterval(timer); timer=null; }
+  if(analyser){ try{ analyser.disconnect(); }catch{} analyser=null; }
+  if(src){ try{ src.disconnect(); }catch{} src=null; }
+  if(ac){ try{ ac.close(); }catch{} ac=null; }
+
+  if(rec && rec.state !== "inactive"){ rec.stop(); } // aktivizē onStopped
+  if(media){ media.getTracks().forEach(t=>t.stop()); }
+  btnMic.disabled = false; btnStop.disabled = true;
+  log("[UI] Klausīšanos beidzu. Transkribēju…");
+}
+
+async function onStopped(){
+  try{
+    const blob = new Blob(chunks, { type: rec.mimeType });
+    const fd = new FormData(); fd.append("audio", blob, "clip.webm");
+
+    const stt = await fetch("/api/stt", { method:"POST", body:fd }).then(r=>r.json());
+    const textClean = (stt.text || "").trim();
+    log("[Tu] " + textClean);
+    text.value = textClean;
+
+    // <- JA NAV JĒDZĪGA TEKSTA, NEKO NEMEKLĒ
+    if (!textClean || textClean.length < 2) {
+      log("[UI] Nekas netika ierunāts (tukšs vai pārāk īss).");
+      return;
+    }
+
+    const ask = await fetch("/api/ask", { method:"POST",
+      body:new URLSearchParams({prompt:textClean}) }).then(r=>r.json());
+    log("[Elza] " + ask.reply);
+
+    const tts = await fetch("/api/tts", { method:"POST",
+      body:new URLSearchParams({text:ask.reply}) });
+    const buf = await tts.arrayBuffer();
+    player.src = URL.createObjectURL(new Blob([buf], {type:"audio/mpeg"}));
+    await player.play().catch(()=>{});
+  } catch(e){
+    log("[Kļūda] " + e);
+  }
+}
+
+
+btnMic.onpointerdown = startRec;
+btnStop.onpointerdown = stopRec;
+
+document.querySelector("#btnAsk").onclick = async ()=>{
+  const q = text.value.trim(); if(!q) return;
+  log("[Tu] " + q);
+  const ask = await fetch("/api/ask", { method:"POST", body:new URLSearchParams({prompt:q}) }).then(r=>r.json());
+  log("[Elza] " + ask.reply);
+  const tts = await fetch("/api/tts", { method:"POST", body:new URLSearchParams({text:ask.reply}) });
+  const buf = await tts.arrayBuffer();
+  player.src = URL.createObjectURL(new Blob([buf], {type:"audio/mpeg"}));
+  await player.play().catch(()=>{});
+};
+</script>

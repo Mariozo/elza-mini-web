@@ -1,0 +1,655 @@
+﻿<!-- ## web/static/index.html | 14:35 - 17. aug. 2025. -->
+<!doctype html>
+<meta charset="utf-8" />`n<link rel="icon" href="/favicon.ico" />
+<title>Elza-Mini Web</title>
+<style>
+  body { font: 16px system-ui, Segoe UI, Arial; max-width: 1000px; margin: 24px auto; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #log { white-space: pre-wrap; border: 1px solid #ccc; padding: 8px; min-height: 260px; }
+  button, input, label, select { font-size: 18px; }
+  #meter { width: 220px; height: 10px; background:#eee; border-radius: 10px; overflow:hidden; display:inline-block; vertical-align:middle }
+  #bar { height: 100%; width:0%; background:#0a7a6a; transition: width 50ms linear; }
+  .note { color:#666; font-size: 13px; }
+  .badge { font-size:12px; color:#fff; padding:2px 8px; border-radius: 10px; }
+  .badge.active { background:#0a7a6a; }
+  .badge.inactive { background:#777; }
+
+  /* Drop zona + atskaņošana */
+  #dropWrap { display:flex; gap:12px; align-items:flex-start; flex-wrap:wrap; margin:10px 0; }
+  #dropArea {
+    border: 2px dashed #0a7a6a; border-radius: 10px;
+    padding: 16px; text-align: center; background: #f7fffd; min-width: 280px;
+  }
+  #dropArea.highlight { background: #e6fff8; border-color: #06806d; }
+  #dropArea small { display:block; color:#555; }
+
+  /* Testa faili */
+  #testRow { margin: 6px 0; }
+  #testList { min-width: 260px; }
+</style>
+
+<h1>Elza-Mini Web <span id="focusBadge" class="badge inactive">Fokuss: neaktīvs</span></h1>
+
+<div class="row">
+  <button id="btnMic">🎤 Runā</button>
+  <button id="btnStop" disabled>✅ Beigt</button>
+  <button id="btnAsk">Sūtīt tekstu</button>
+  <button id="btnExport">💾 Eksportēt sarunu</button>
+  <input id="text" placeholder="Ieraksti vai runā..." size="50">
+</div>
+
+<div class="row" style="margin-top:6px">
+  <label><input type="checkbox" id="autoOn" checked> Auto-beigas</label>
+  <span>RMS slieksnis:</span>
+  <input type="range" id="thr" min="0.005" max="0.05" step="0.001" value="0.015">
+  <span id="thrVal">0.015</span>
+  <span> Klusums (ms):</span>
+  <input type="range" id="sil" min="200" max="1200" step="50" value="600">
+  <span id="silVal">600</span>
+  <span id="meter"><span id="bar"></span></span>
+  <span class="note">RMS</span>
+</div>
+
+<!-- Failu nomest/izvēlēties + “atskaņo tad atbildi” -->
+<div id="dropWrap">
+  <div id="dropArea">
+    <strong>Nomest MP3/WAV/WebM šeit</strong>
+    <small>Vai <button id="btnPick" type="button">📁 izvēlēties failu</button></small>
+    <input id="filePick" type="file" accept="audio/*,.wav,.mp3,.m4a,.webm" hidden>
+  </div>
+  <div>
+    <button id="btnPlayInput" type="button" disabled>▶️ Atskaņot ierakstu (tad Elza atbildēs)</button>
+    <div class="note">Padoms: ja paralēli runā pats, lieto austiņas.</div>
+  </div>
+</div>
+
+<!-- Testa failu saraksts + simulācija -->
+<div id="testRow" class="row">
+  <label for="testList">Testa faili:</label>
+  <select id="testList">
+    <option value="">— nav —</option>
+  </select> <button id="btnSaveTest" type="button" disabled>💾 Saglabāt testu sarakstā</button>
+  <button id="btnSimulate" type="button" disabled>▶️ Simulēt mikrofona ievadi</button>
+  <button id="btnStopSim" type="button" disabled>⏹️ Stop simulāciju</button> <label class="note"><input type="checkbox" id="bargeSim" checked> Apturēt Elzu, kad sāk runa (barge-in)</label>
+  <label class="note"><input type="checkbox" id="monitorSim"> Dzirdami atskaņot simulāciju</label>
+</div>
+
+<div id="log" style="margin-top:10px"></div>
+
+<!-- Atskaņotāji: ievades fails (inputPlayer) un Elzas TTS (player) -->
+<audio id="inputPlayer"></audio>
+<audio id="player" controls></audio>
+<button id="btnPlayTTS" type="button" style="display:none">▶️ Atskaņot Elzas balsi</button>
+
+<script>
+/* -------------------- Globālie stāvokļi -------------------- */
+let media=null, rec=null, chunks=[], ac=null, src=null, analyser=null, timer=null;
+let lastURL=null, inputURL=null, lastInputFile=null;
+
+let simAC=null, simSrc=null, simAnalyser=null, simDest=null, simRec=null, simChunks=[], simTimer=null;
+let listenAfterPlay=false, processing=false;
+
+const PREFS_KEY = "elzaweb_prefs_v1";
+const testFiles = []; // {id, name, file}
+
+/* -------------------- UI elementi -------------------- */
+const logEl = document.querySelector("#log");
+const player = document.querySelector("#player");
+const inputPlayer = document.querySelector("#inputPlayer");
+const textEl = document.querySelector("#text");
+const btnMic = document.querySelector("#btnMic");
+const btnStop = document.querySelector("#btnStop");
+const btnAsk = document.querySelector("#btnAsk");
+const btnExport = document.querySelector("#btnExport");
+const autoOn = document.querySelector("#autoOn");
+const thr = document.querySelector("#thr");
+const thrVal = document.querySelector("#thrVal");
+const sil = document.querySelector("#sil");
+const silVal = document.querySelector("#silVal");
+const bar = document.querySelector("#bar");
+const focusBadge = document.querySelector("#focusBadge");
+const dropArea = document.querySelector("#dropArea");
+const btnPick = document.querySelector("#btnPick");
+const filePick = document.querySelector("#filePick");
+const btnPlayInput = document.querySelector("#btnPlayInput");
+const btnPlayTTS = document.querySelector("#btnPlayTTS");
+
+const testList = document.querySelector("#testList");
+const btnSimulate = document.querySelector("#btnSimulate");
+const btnStopSim = document.querySelector("#btnStopSim");
+const monitorSim = document.querySelector("#monitorSim");
+
+/* -------------------- Palīgi -------------------- */
+const log = (t)=>{ logEl.textContent += t + "\n"; };
+
+function setFocusBadge(active){
+  focusBadge.textContent = "Fokuss: " + (active ? "aktīvs" : "neaktīvs");
+  focusBadge.classList.toggle("active", active);
+  focusBadge.classList.toggle("inactive", !active);
+  document.title = "Elza-Mini Web " + (active ? " [aktīvs]" : " [neaktīvs]");
+}
+window.addEventListener("focus", ()=> setFocusBadge(true));
+window.addEventListener("blur",  ()=> setFocusBadge(false));
+document.addEventListener("visibilitychange", ()=> setFocusBadge(!document.hidden));
+setFocusBadge(!document.hidden);
+
+function savePrefs(){
+  try{
+    const prefs = { autoOn: !!autoOn.checked, thr: Number(thr.value), sil: Number(sil.value) };
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  }catch{}
+}
+function loadPrefs(){
+  try{
+    const raw = localStorage.getItem(PREFS_KEY);
+    if(!raw) return;
+    const p = JSON.parse(raw);
+    if(typeof p.autoOn === "boolean") autoOn.checked = p.autoOn;
+    if(typeof p.thr === "number") thr.value = p.thr;
+    if(typeof p.sil === "number") sil.value = p.sil;
+  }catch{}
+  thrVal.textContent = Number(thr.value).toFixed(3);
+  silVal.textContent = sil.value;
+}
+loadPrefs();
+autoOn.addEventListener("change", savePrefs);
+thr.addEventListener("input", ()=>{ thrVal.textContent = Number(thr.value).toFixed(3); savePrefs(); });
+sil.addEventListener("input", ()=>{ silVal.textContent = sil.value; savePrefs(); });
+
+function saveTextFile(name, text){
+  const blob = new Blob([text], {type:"text/plain;charset=utf-8"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click();
+  a.remove(); URL.revokeObjectURL(url);
+}
+
+/* -------------------- Sesijas reset (mikrofona/TTS) -------------------- */
+function resetSession(clearLog=true){
+  try{ if(timer){ clearInterval(timer); timer=null; } }catch{}
+  try{ if(rec && rec.state !== "inactive"){ rec.onstop=null; rec.stop(); } }catch{}
+  try{ if(media){ media.getTracks().forEach(t=>t.stop()); } }catch{}
+  try{ if(analyser){ analyser.disconnect(); analyser=null; } }catch{}
+  try{ if(src){ src.disconnect(); src=null; } }catch{}
+  try{ if(ac){ ac.close(); ac=null; } }catch{}
+  chunks = [];
+  if (clearLog) logEl.textContent = "";
+  textEl.value = "";
+  try{ player.pause(); }catch{}
+  if (lastURL){ URL.revokeObjectURL(lastURL); lastURL=null; }
+  player.removeAttribute("src"); player.load();
+  btnStop.disabled = true; btnMic.disabled = false;
+}
+
+/* -------------------- Mikrofona plūsma -------------------- */
+async function startRec(){
+  resetSession(true);
+
+  chunks = [];
+  media = await navigator.mediaDevices.getUserMedia({
+    audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true }
+  });
+
+  const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm" : "audio/mp4";
+  rec = new MediaRecorder(media, { mimeType:mime });
+  rec.ondataavailable = e => { if(e.data.size>0) chunks.push(e.data); };
+  rec.onstop = onMicStopped;
+  rec.start(100);
+
+  ac = new (window.AudioContext||window.webkitAudioContext)();
+  src = ac.createMediaStreamSource(media);
+  analyser = ac.createAnalyser();
+  analyser.fftSize = 1024;
+  src.connect(analyser);
+
+  let voiceMs = 0, silenceMs = 0, started = false;
+  const buf = new Float32Array(analyser.fftSize);
+  timer = setInterval(()=>{
+    analyser.getFloatTimeDomainData(buf);
+    let sum=0; for(let i=0;i<buf.length;i++){ const v=buf[i]; sum += v*v; }
+    const rms = Math.sqrt(sum/buf.length) || 0;
+    if(bar){ bar.style.width = Math.min(100, rms*4000) + "%"; }
+    const thrNum = Number(thr.value);
+    const silNeed = Number(sil.value);
+    if(rms >= thrNum){ voiceMs += 50; silenceMs = 0; }
+    else if(voiceMs >= 250){ silenceMs += 50; }
+    if(autoOn.checked && voiceMs >= 250 && silenceMs >= silNeed){
+      stopRec();
+    }
+    // MIC: runas sākums + barge-in
+    if(!started && voiceMs >= 150){ started = true; log("[Diag] MIC: sākusies runa."); }
+    if(started && document.querySelector("#bargeSim")?.checked){
+      const playing = !player.paused && player.currentTime>0 && !player.ended;
+      if(playing && voiceMs >= 150){ stopTTS(); log("[UI] Barge-in: apturēju Elzu (mikrofons)."); }
+    }
+  }, 50);
+
+  btnMic.disabled = true; 
+  btnStop.disabled = false;
+  log("[UI] Klausos… runā!");
+}
+
+function stopRec(){
+  if(timer){ clearInterval(timer); timer=null; }
+  if(analyser){ try{ analyser.disconnect(); }catch{} analyser=null; }
+  if(src){ try{ src.disconnect(); }catch{} src=null; }
+  if(ac){ try{ ac.close(); }catch{} ac=null; }
+  if(rec && rec.state !== "inactive"){ rec.stop(); }
+  if(media){ media.getTracks().forEach(t=>t.stop()); }
+  btnMic.disabled = false; btnStop.disabled = true;
+  log("[UI] Klausīšanos beidzu. Transkribēju…");
+}
+
+async function onMicStopped(){
+  await processBlob(new Blob(chunks, { type: rec.mimeType }));
+}
+
+/* -------------------- Faila ielāde (Drop/Choose) -------------------- */
+function setInputFileForPlayback(file){
+  try{
+    if (inputURL){ URL.revokeObjectURL(inputURL); inputURL=null; 
+  try{ document.querySelector("#btnSaveTest").disabled = !file; }catch{}
+}
+    inputURL = URL.createObjectURL(file);
+    inputPlayer.src = inputURL;
+    btnPlayInput.disabled = false;
+  }catch{}
+}
+function addTestFile(file){
+  const id = "t" + Date.now().toString(36) + Math.random().toString(16).slice(2,6);
+  testFiles.push({id, name:file.name, file});
+  const opt = document.createElement("option");
+  opt.value = id; opt.textContent = file.name;
+  testList.appendChild(opt);
+  testList.value = id;
+  btnSimulate.disabled = false;
+}
+;["dragenter","dragover"].forEach(ev => dropArea.addEventListener(ev, e=>{
+  e.preventDefault(); e.stopPropagation(); dropArea.classList.add("highlight");
+}));
+;["dragleave","drop"].forEach(ev => dropArea.addEventListener(ev, e=>{
+  e.preventDefault(); e.stopPropagation(); dropArea.classList.remove("highlight");
+}));
+dropArea.addEventListener("drop", e=>{
+  const files = e.dataTransfer?.files || [];
+  if(files.length>0){
+    lastInputFile = files[0];
+    resetSession(true);
+    setInputFileForPlayback(lastInputFile);
+    addTestFile(lastInputFile);
+    log(`[UI] Failu ielādēju: ${lastInputFile.name} (${(lastInputFile.size/1024).toFixed(0)} KB)`);
+  }
+});
+btnPick.addEventListener("click", ()=> filePick.click());
+filePick.addEventListener("change", ()=>{
+  if(filePick.files && filePick.files.length>0){
+    lastInputFile = filePick.files[0];
+    resetSession(true);
+    setInputFileForPlayback(lastInputFile);
+    addTestFile(lastInputFile);
+    log(`[UI] Failu ielādēju: ${lastInputFile.name} (${(lastInputFile.size/1024).toFixed(0)} KB)`);
+  }
+});
+
+/* ----- “Atskaņot ierakstu (tad atbildēt)” režīms (paliek kā līdz šim) ----- */
+btnPlayInput.addEventListener("click", async ()=>{
+  if(btnPlayInput.disabled || !lastInputFile) return;
+  // noklausāmies līdz galam, tad STT/ASK/TTS
+  resetSession(true);
+  listenAfterPlay = true;
+  log("[UI] Noklausos ierakstu līdz beigām, pēc tam transkribēšu un atbildēšu.");
+  try{ await inputPlayer.play(); }catch{}
+});
+inputPlayer.addEventListener("ended", async ()=>{
+  if (listenAfterPlay && lastInputFile && !processing) {
+    listenAfterPlay = false;
+    processing = true;
+    log("[UI] Noklausījos. Transkribēju…");
+    await processBlob(new Blob([await lastInputFile.arrayBuffer()], {type:lastInputFile.type||"audio/webm"}));
+    processing = false;
+  }
+});
+
+/* -------------------- SIMULĀCIJA: tests → mikrofona imitācija -------------------- */
+async function startSimulation(){
+  const id = testList.value;
+  const item = testFiles.find(x=>x.id===id);
+  if(!item){ log("[UI] Nav izvēlēts testa fails."); return; }
+  // Jauna sesija (tīram dialogu/TTS), bet NEpieskaramies inputPlayer
+  resetSession(true);
+
+  simChunks = [];
+  simAC = new (window.AudioContext||window.webkitAudioContext)();
+  simDest = simAC.createMediaStreamDestination();
+  simAnalyser = simAC.createAnalyser(); simAnalyser.fftSize = 1024;
+
+  const arrayBuf = await item.file.arrayBuffer();
+  const audioBuf = await simAC.decodeAudioData(arrayBuf);
+  simSrc = simAC.createBufferSource();
+  simSrc.buffer = audioBuf;
+
+  // ķēde: Source -> Analyser -> MediaStreamDestination
+  simSrc.connect(simAnalyser);
+  simAnalyser.connect(simDest);
+  if (monitorSim.checked) {
+    simAnalyser.connect(simAC.destination); // dzirdami atskaņot (ja vajag)
+  }
+
+  // MediaRecorder no "viltus mikrofona" straumes
+  const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm" : "audio/mp4";
+  simRec = new MediaRecorder(simDest.stream, { mimeType:mime });
+  simRec.ondataavailable = e => { if(e.data.size>0) simChunks.push(e.data); };
+  simRec.onstop = onSimStopped;
+  simRec.start(100);
+
+  // RMS indikators simulācijas laikā
+  const buf = new Float32Array(simAnalyser.fftSize);
+  simTimer = setInterval(()=>{
+    simAnalyser.getFloatTimeDomainData(buf);
+    let sum=0; for(let i=0;i<buf.length;i++){ const v=buf[i]; sum += v*v; }
+    const rms = Math.sqrt(sum/buf.length) || 0;
+    if(bar){ bar.style.width = Math.min(100, rms*4000) + "%"; }
+  }, 50);
+
+  // kad ieraksta atskaņošana beidzas → pārtraucam ierakstu
+  simSrc.onended = ()=> stopSimulation();
+  simSrc.start();
+
+  btnSimulate.disabled = true;
+  btnStopSim.disabled = false;
+  btnMic.disabled = true;
+  log(`[UI] Simulēju mikrofona ievadi ar: ${item.name}`);
+}
+function stopSimulation(){
+  if(simTimer){ clearInterval(simTimer); simTimer=null; }
+  try{ if(simSrc){ simSrc.stop(0); } }catch{}
+  try{ if(simRec && simRec.state !== "inactive"){ simRec.stop(); } }catch{}
+  try{ if(simAnalyser){ simAnalyser.disconnect(); simAnalyser=null; } }catch{}
+  try{ if(simDest){ simDest.disconnect(); simDest=null; } }catch{}
+  try{ if(simAC){ simAC.close(); simAC=null; } }catch{}
+  btnSimulate.disabled = false;
+  btnStopSim.disabled = true;
+  btnMic.disabled = false;
+}
+async function onSimStopped(){
+  await processBlob(new Blob(simChunks, { type: simRec.mimeType }));
+}
+
+/* -------------------- STT → ASK → TTS -------------------- */
+async function processBlob(blob){
+  try{
+    const fd = new FormData();
+    fd.append("audio", blob, "clip.webm");
+    const stt = await fetch("/api/stt", { method:"POST", body:fd }).then(r=>r.json());
+    const textClean = (stt.text || "").trim();
+    log("[Tu] " + textClean);
+    textEl.value = textClean;
+
+    if (!textClean || textClean.length < 2) {
+      log("[UI] Nekas netika ierunāts (tukšs vai pārāk īss).");
+      return;
+    }
+
+    const ask = await fetch("/api/ask_smart", {
+      method:"POST", body:new URLSearchParams({prompt:textClean})
+    }).then(r=>r.json());
+    log("[Elza] " + ask.reply);
+
+    const tts = await fetch("/api/tts", {
+      method:"POST", body:new URLSearchParams({text:ask.reply})
+    });
+    const buf = await tts.arrayBuffer();
+    log("[Diag] TTS bytes: " + buf.byteLength);
+    if (lastURL){ URL.revokeObjectURL(lastURL); lastURL=null; }
+    lastURL = URL.createObjectURL(new Blob([buf], {type:"audio/mpeg"}));
+    await playTTSUrl(lastURL);
+  } catch(e){
+    log("[Kļūda] " + e);
+  }
+}
+
+/* -------------------- Autoplay rezerves poga -------------------- */
+async function playTTSUrl(url){
+  player.src = url;
+  try{
+    await player.play();
+    btnPlayTTS.style.display = "none";
+    log("[UI] TTS atskaņojas.");
+  }
+
+function stopTTS(){
+  try { player.pause(); player.currentTime = 0; } catch {}
+  try { document.getElementById("btnPlayTTS").style.display = "none"; } catch {}
+  log("[UI] Elzas balss apstādināta.");
+}
+catch(e){
+    log("[UI] Autoplay bloķēts. Nospied '▶️ Atskaņot Elzas balsi'.");
+    btnPlayTTS.style.display = "inline-block";
+    btnPlayTTS.onclick = ()=>{ player.play().catch(err=>log("[Kļūda] " + err)); };
+  }
+}
+
+/* -------------------- Notikumu sasaiste -------------------- */
+btnMic.addEventListener("click", startRec);
+btnStop.addEventListener("click", stopRec);
+btnAsk.addEventListener("click", async ()=>{
+  const q = textEl.value.trim(); if(!q) return;
+  log("[Tu] " + q);
+  const ask = await fetch("/api/ask_smart", {
+    method:"POST", body:new URLSearchParams({prompt:q})
+  }).then(r=>r.json());
+  log("[Elza] " + ask.reply);
+  const tts = await fetch("/api/tts", {
+    method:"POST", body:new URLSearchParams({text:ask.reply})
+  });
+  const buf = await tts.arrayBuffer();
+  log("[Diag] TTS bytes: " + buf.byteLength);
+  if (lastURL){ URL.revokeObjectURL(lastURL); lastURL=null; }
+  lastURL = URL.createObjectURL(new Blob([buf], {type:"audio/mpeg"}));
+  await playTTSUrl(lastURL);
+});
+btnExport.addEventListener("click", ()=>{
+  const ts = new Date().toISOString().replace(/[:]/g,"-");
+  saveTextFile(`elza-session-${ts}.txt`, logEl.textContent || "");
+});
+btnSimulate.addEventListener("click", startSimulation);
+btnStopSim.addEventListener("click", stopSimulation);
+
+/* -------------------- Klaviatūras saīsnes -------------------- */
+window.addEventListener("keydown", (e)=>{
+  const tag = (e.target && e.target.tagName) || "";
+  if (tag === "INPUT" || tag === "TEXTAREA" || e.metaKey || e.altKey) return;
+
+  if (e.code === "Space"){ e.preventDefault(); btnMic?.click(); }
+  if (e.code === "Escape"){ e.preventDefault(); btnStop?.click(); }
+  if (e.ctrlKey && e.key.toLowerCase()==="x"){ e.preventDefault(); logEl.textContent=""; }
+  if (e.ctrlKey && e.key.toLowerCase()==="k"){ e.preventDefault(); logEl.textContent=""; }
+  if (e.ctrlKey && e.key.toLowerCase()==="s"){ e.preventDefault(); btnExport.click(); }
+});
+</script>
+
+
+
+
+
+
+
+<!-- ## addon: drop-fix + pick-fix | 20:25 - 17. aug. 2025. -->
+<script>
+(()=> {
+  const dropArea = document.getElementById("dropArea");
+  const btnPick  = document.getElementById("btnPick");
+  const filePick = document.getElementById("filePick");
+
+  // 1) Globāli bloķējam noklusēto "atvērt failu" uz visu logu
+  //    (citādi pārlūks aizlec uz nomesto audio failu).
+  ["dragenter","dragover","dragleave","drop"].forEach(ev=>{
+    window.addEventListener(ev, (e)=>{
+      // Ļaujam normālu apstrādi, ja DROP notiek tieši mūsu zonā
+      if (ev==="drop" && dropArea && dropArea.contains(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer && ev==="dragover") e.dataTransfer.dropEffect = "none";
+    }, { capture:true });
+  });
+
+  // 2) "Izvēlēties failu" — drošs klikšķis
+  btnPick?.addEventListener("click", (e)=>{
+    e.preventDefault();
+    e.stopPropagation();
+    try { filePick?.click(); } catch {}
+  });
+
+  // 3) Ja lietotājs izvēlas to pašu failu atkārtoti — notrigerē "change"
+  filePick?.addEventListener("click", ()=> { filePick.value = ""; }, {capture:true});
+})();
+</script>
+<!-- ## addon: drop-zone-fix-v2 | 21:10 - 17. aug. 2025. -->
+<script>
+(()=> {
+  const dropArea = document.getElementById("dropArea");
+  const btnPick  = document.getElementById("btnPick");
+  const filePick = document.getElementById("filePick");
+  const testList = document.getElementById("testList");
+
+  function isInsideDrop(e){
+    if(!dropArea) return false;
+    const path = (e.composedPath && e.composedPath()) || [];
+    return path.includes(dropArea) || dropArea.contains(e.target);
+  }
+
+  function handlePickedFile(file){
+    try{
+      // piejaucam mūsu jau esošās funkcijas
+      window.lastInputFile = file;
+      if (typeof resetSession === "function") resetSession(true);
+      if (typeof setInputFileForPlayback === "function") setInputFileForPlayback(file);
+      if (typeof addTestFile === "function") addTestFile(file);
+      if (typeof log === "function") log(`[UI] Failu ielādēju: ${file.name} (${Math.round(file.size/1024)} KB)`);
+      const saveBtn = document.querySelector("#btnSaveTest");
+      if (saveBtn) saveBtn.disabled = false;
+    }catch(e){ console.error(e); }
+  }
+
+  // A) Globāli: bloķē drop tikai ārpus zonas (citādi pārlūks atver failu jaunā cilnē)
+  ["dragenter","dragover","dragleave","drop"].forEach(ev=>{
+    window.addEventListener(ev, (e)=>{
+      if (isInsideDrop(e)) return; // drop zonā neko neķeram
+      e.preventDefault(); e.stopPropagation();
+      if (e.dataTransfer && ev === "dragover") e.dataTransfer.dropEffect = "none";
+    }, { capture:true });
+  });
+
+  // B) Pašas zonas notikumi (ļaujam nomest iekšā)
+  if (dropArea) {
+    ["dragenter","dragover"].forEach(ev=>{
+      dropArea.addEventListener(ev, (e)=>{
+        e.preventDefault(); e.stopPropagation();
+        dropArea.classList.add("highlight");
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      });
+    });
+    ["dragleave","drop"].forEach(ev=>{
+      dropArea.addEventListener(ev, (e)=>{
+        e.preventDefault(); e.stopPropagation();
+        dropArea.classList.remove("highlight");
+      });
+    });
+    dropArea.addEventListener("drop", (e)=>{
+      const files = (e.dataTransfer && e.dataTransfer.files) || [];
+      if (files.length>0) handlePickedFile(files[0]);
+    });
+  }
+
+  // C) “Izvēlēties failu”
+  btnPick?.addEventListener("click", (e)=>{
+    e.preventDefault(); e.stopPropagation();
+    try { filePick?.click(); } catch {}
+  });
+
+  // Lai var izvēlēties to pašu failu vēlreiz
+  filePick?.addEventListener("click", ()=> { filePick.value = ""; }, {capture:true});
+
+  // Kad izvēlēts fails – iestata to kā testu
+  filePick?.addEventListener("change", ()=>{
+    const f = (filePick.files && filePick.files[0]) || null;
+    if(!f){ if (typeof log==="function") log("[UI] Faila izvēle atcelta."); return; }
+    handlePickedFile(f);
+  });
+})();
+</script>
+<!-- ## addon: drop-zone-fix-v2 | 21:10 - 17. aug. 2025. -->
+<script>
+(()=> {
+  const dropArea = document.getElementById("dropArea");
+  const btnPick  = document.getElementById("btnPick");
+  const filePick = document.getElementById("filePick");
+  const testList = document.getElementById("testList");
+
+  function isInsideDrop(e){
+    if(!dropArea) return false;
+    const path = (e.composedPath && e.composedPath()) || [];
+    return path.includes(dropArea) || dropArea.contains(e.target);
+  }
+
+  function handlePickedFile(file){
+    try{
+      // piejaucam mūsu jau esošās funkcijas
+      window.lastInputFile = file;
+      if (typeof resetSession === "function") resetSession(true);
+      if (typeof setInputFileForPlayback === "function") setInputFileForPlayback(file);
+      if (typeof addTestFile === "function") addTestFile(file);
+      if (typeof log === "function") log(`[UI] Failu ielādēju: ${file.name} (${Math.round(file.size/1024)} KB)`);
+      const saveBtn = document.querySelector("#btnSaveTest");
+      if (saveBtn) saveBtn.disabled = false;
+    }catch(e){ console.error(e); }
+  }
+
+  // A) Globāli: bloķē drop tikai ārpus zonas (citādi pārlūks atver failu jaunā cilnē)
+  ["dragenter","dragover","dragleave","drop"].forEach(ev=>{
+    window.addEventListener(ev, (e)=>{
+      if (isInsideDrop(e)) return; // drop zonā neko neķeram
+      e.preventDefault(); e.stopPropagation();
+      if (e.dataTransfer && ev === "dragover") e.dataTransfer.dropEffect = "none";
+    }, { capture:true });
+  });
+
+  // B) Pašas zonas notikumi (ļaujam nomest iekšā)
+  if (dropArea) {
+    ["dragenter","dragover"].forEach(ev=>{
+      dropArea.addEventListener(ev, (e)=>{
+        e.preventDefault(); e.stopPropagation();
+        dropArea.classList.add("highlight");
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      });
+    });
+    ["dragleave","drop"].forEach(ev=>{
+      dropArea.addEventListener(ev, (e)=>{
+        e.preventDefault(); e.stopPropagation();
+        dropArea.classList.remove("highlight");
+      });
+    });
+    dropArea.addEventListener("drop", (e)=>{
+      const files = (e.dataTransfer && e.dataTransfer.files) || [];
+      if (files.length>0) handlePickedFile(files[0]);
+    });
+  }
+
+  // C) “Izvēlēties failu”
+  btnPick?.addEventListener("click", (e)=>{
+    e.preventDefault(); e.stopPropagation();
+    try { filePick?.click(); } catch {}
+  });
+
+  // Lai var izvēlēties to pašu failu vēlreiz
+  filePick?.addEventListener("click", ()=> { filePick.value = ""; }, {capture:true});
+
+  // Kad izvēlēts fails – iestata to kā testu
+  filePick?.addEventListener("change", ()=>{
+    const f = (filePick.files && filePick.files[0]) || null;
+    if(!f){ if (typeof log==="function") log("[UI] Faila izvēle atcelta."); return; }
+    handlePickedFile(f);
+  });
+})();
+</script>

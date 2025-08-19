@@ -1,0 +1,20 @@
+# FILE: requirements.txt | 11:05 - 18. aug. 2025.
+
+# Serveris / API
+fastapi
+uvicorn[standard]
+
+# OpenAI + TTS
+openai
+edge-tts
+
+# FormData (upolādi no pārlūka, t.sk. audio)
+python-multipart
+
+# Konfigurācija no .env
+python-dotenv
+
+# (ieteicams) asinhrona failu IO (statika / sesijas)
+aiofiles
+
+numpy

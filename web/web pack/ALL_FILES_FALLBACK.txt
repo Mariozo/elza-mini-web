@@ -1,0 +1,144 @@
+===== README.md =====
+# Elza-Mini Web
+
+Minimāls **balss ⇄ GPT** prototips pārlūkā ar FastAPI serveri.
+
+## Ātra palaišana (Windows)
+1) Uzstādi **FFmpeg** un pievieno PATH.
+2) Nokopē `.env.example` uz `.env` un aizpildi:
+   - `OPENAI_API_KEY`, `OPENAI_PROJECT`
+   - `TTS_VOICE=lv-LV-EveritaNeural`
+3) Palaiž `run_dev.ps1` vai `run_dev.cmd`.
+
+Serveris: `http://127.0.0.1:8000`  
+Komanda: `uvicorn web.server:app --reload --port 8000`
+
+## API (kopsavilkums)
+- `GET /health` → `{"status":"OK"}`
+- `POST /stt` → audio (`webm/opus` vai `wav`) → LV transkripts
+- `POST /chat` → { text, session_id? } → GPT atbilde ar īslaicīgu kontekstu
+- `POST /tts` → { text } → `audio/mpeg`
+
+## VAD (ieteikumi)
+- `RMS=0.015`, `SILENCE=1000 ms`, `MIN_SPEECH=2200 ms`, `TAIL=600 ms`
+- Histerēze: beidz tikai pēc 2–3 klusuma logiem + aste.
+
+
+===== .gitignore =====
+__pycache__/
+.venv/
+.env
+node_modules/
+dist/
+build/
+*.log
+*.webm
+*.wav
+*.mp3
+*.zip
+
+
+===== .env.example =====
+# === Elza-Mini Web ===
+OPENAI_API_KEY=sk-...
+OPENAI_PROJECT=elza-mini
+TTS_VOICE=lv-LV-EveritaNeural
+
+HOST=127.0.0.1
+PORT=8000
+LOG_LEVEL=info
+ALLOWED_ORIGINS=*
+
+VAD_RMS=0.015
+VAD_SILENCE_MS=1000
+VAD_MIN_SPEECH_MS=2200
+VAD_TAIL_MS=600
+
+
+===== requirements.txt =====
+fastapi>=0.112
+uvicorn[standard]>=0.30
+python-dotenv>=1.0
+openai>=1.40
+httpx>=0.27
+edge-tts>=6.1
+pydub>=0.25
+ffmpeg-python>=0.2
+numpy>=1.26
+soundfile>=0.12
+
+
+===== run_dev.cmd =====
+@echo off
+setlocal
+if not exist .venv (
+  py -3 -m venv .venv
+)
+call .venv\Scripts\activate
+python -m pip install --upgrade pip wheel
+if exist requirements.txt (
+  pip install -r requirements.txt
+)
+uvicorn web.server:app --reload --port 8000
+endlocal
+
+
+===== run_dev.ps1 =====
+if (-not (Test-Path ".venv")) {
+  py -3 -m venv .venv
+}
+. .\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip wheel
+if (Test-Path "requirements.txt") {
+  pip install -r requirements.txt
+}
+uvicorn web.server:app --reload --port 8000
+
+
+===== docs/DoD.md =====
+# DoD — Elza-Mini Web
+- `/health` → OK
+- Poga → LV STT → GPT → TTS atskaņojas pārlūkā
+- UI rāda kļūdas un ļauj mēģināt vēlreiz
+- VAD histerēze + aste “negriež” garus teikumus
+
+
+===== scripts/Copy-Pack-To-Project.ps1 =====
+param(
+  [string]$DestPath = "E:\Burtnieks\Elza_Agent\elza_web"
+)
+$ErrorActionPreference = "Stop"
+if (-not (Test-Path $DestPath)) { New-Item -ItemType Directory -Path $DestPath | Out-Null }
+
+function Copy-Safe($src, $dst) {
+  if (Test-Path $dst) { Copy-Item $dst "$dst.bak" -Force }
+  Copy-Item $src $dst -Force
+}
+
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+Copy-Safe (Join-Path $here "..\README.md") (Join-Path $DestPath "README.md")
+Copy-Safe (Join-Path $here "..\.gitignore") (Join-Path $DestPath ".gitignore")
+Copy-Safe (Join-Path $here "..\.env.example") (Join-Path $DestPath ".env.example")
+Copy-Safe (Join-Path $here "..\requirements.txt") (Join-Path $DestPath "requirements.txt")
+Copy-Safe (Join-Path $here "..\run_dev.cmd") (Join-Path $DestPath "run_dev.cmd")
+Copy-Safe (Join-Path $here "..\run_dev.ps1") (Join-Path $DestPath "run_dev.ps1")
+$docs = Join-Path $DestPath "docs"; if (-not (Test-Path $docs)) { New-Item -ItemType Directory -Path $docs | Out-Null }
+Copy-Safe (Join-Path $here "..\docs\DoD.md") (Join-Path $docs "DoD.md")
+Write-Host "✓ Pakete nokopēta uz $DestPath"
+
+
+===== scripts/New-Repo-Push.ps1 =====
+param(
+  [string]$RepoUrl = "https://github.com/<lietotajvards>/elza_web.git"
+)
+$ErrorActionPreference = "Stop"
+if (-not (Test-Path ".git")) { git init }
+git branch -M main
+git add .
+git commit -m "chore: Elza-Mini Web MVP + docs" | Out-Null
+git remote remove origin 2>$null
+git remote add origin $RepoUrl
+git push -u origin main
+Write-Host "✓ Izsūtīts uz main → $RepoUrl"
+
+

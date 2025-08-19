@@ -1,0 +1,11 @@
+﻿# vides / lokālie
+.venv/
+.env
+logs/
+web/sessions/
+web/tests/*
+!web/tests/.gitkeep
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db

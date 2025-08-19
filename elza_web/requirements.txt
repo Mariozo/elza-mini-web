@@ -1,0 +1,8 @@
+﻿# FILE: requirements.txt | web serverim
+fastapi
+uvicorn[standard]
+openai
+edge-tts
+python-multipart
+python-dotenv
+aiofiles

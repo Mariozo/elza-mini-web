@@ -1,0 +1,11 @@
+__pycache__/
+.venv/
+.env
+node_modules/
+dist/
+build/
+*.log
+*.webm
+*.wav
+*.mp3
+*.zip

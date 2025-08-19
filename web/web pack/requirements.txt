@@ -1,0 +1,10 @@
+fastapi>=0.112
+uvicorn[standard]>=0.30
+python-dotenv>=1.0
+openai>=1.40
+httpx>=0.27
+edge-tts>=6.1
+pydub>=0.25
+ffmpeg-python>=0.2
+numpy>=1.26
+soundfile>=0.12

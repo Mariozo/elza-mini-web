@@ -1,0 +1,36 @@
+﻿<!doctype html>
+<html lang="lv">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Elza-Web</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <main class="wrap">
+    <h1>Elza-Web</h1>
+    <section class="controls">
+      <button id="btnRec">🎙️ Sākt ierakstu</button>
+      <button id="btnStop" disabled>⏹️ Beigt</button>
+      <span id="state">Gatavs</span>
+    </section>
+    <section class="io">
+      <div>
+        <h3>Tu</h3>
+        <textarea id="you" rows="4" placeholder="Tavs teiktais (LV transkripts)"></textarea>
+      </div>
+      <div>
+        <h3>Elza</h3>
+        <textarea id="elza" rows="6" placeholder="GPT atbilde"></textarea>
+      </div>
+    </section>
+    <section class="audio">
+      <audio id="player" controls></audio>
+    </section>
+    <section class="tips">
+      <small>API: <code>/stt</code>, <code>/chat</code>, <code>/tts</code> (tas pats host/ports ⇒ CORS nav vajadzīgs).</small>
+    </section>
+  </main>
+  <script src="./app.js"></script>
+</body>
+</html>
